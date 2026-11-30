@@ -46,6 +46,40 @@ class DataLakeManager:
             )
             self.con.unregister("tmp_ohlcv")
 
+    def write_partitioned_table(
+        self,
+        df: pd.DataFrame,
+        table_name: str,
+        market: str,
+        pk_cols: tuple[str, ...] = ("date", "ticker"),
+    ):
+        """임의의 시계열 테이블을 table_name/market=.../year=... 구조로 ZSTD 압축 Upsert 저장"""
+        if df.empty:
+            return
+
+        work = df.copy()
+        work["date"] = pd.to_datetime(work["date"]).dt.strftime("%Y-%m-%d")
+        work["year"] = work["date"].str.slice(0, 4)
+
+        for year, grp in work.groupby("year"):
+            part_dir = self.lake_dir / table_name / f"market={market}" / f"year={year}"
+            part_dir.mkdir(parents=True, exist_ok=True)
+            out_file = part_dir / "data.parquet"
+
+            save_df = grp.drop(columns=["year"]).copy()
+            if out_file.exists():
+                existing = self.con.execute(f"SELECT * FROM read_parquet('{out_file.as_posix()}')").df()
+                save_df = pd.concat([existing, save_df], ignore_index=True)
+                save_df = save_df.drop_duplicates(subset=list(pk_cols), keep="last")
+
+            sort_cols = [c for c in ("ticker", "date") if c in save_df.columns]
+            save_df = save_df.sort_values(sort_cols).reset_index(drop=True)
+            self.con.register("tmp_part_tbl", save_df)
+            self.con.execute(
+                f"COPY tmp_part_tbl TO '{out_file.as_posix()}' (FORMAT PARQUET, COMPRESSION ZSTD)"
+            )
+            self.con.unregister("tmp_part_tbl")
+
     def write_table(self, df: pd.DataFrame, table_name: str, sub_path: str = "market=KR/data.parquet"):
         """공시·자사주·심리지표 등 메타/이벤트 테이블 Parquet 저장"""
         if df.empty:

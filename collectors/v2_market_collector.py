@@ -267,11 +267,14 @@ def main():
     parser.add_argument("--limit", type=int, default=None, help="테스트용 종목 수 제한 (예: 20)")
     parser.add_argument("--workers", type=int, default=3, help="국내 시장 병렬 스레드 수 (기본 3, 차단 방지)")
     parser.add_argument("--resume", action="store_true", help="중단된 국내 시장 수집을 체크포인트부터 이어받기")
+    # 👇 여기 두 줄 추가
+    parser.add_argument("--start-date", type=str, default=None, help="수집 시작일 직접 지정 (예: 2010-01-01)")
+    parser.add_argument("--end-date", type=str, default=None, help="수집 종료일 직접 지정 (기본 오늘)")
     args = parser.parse_args()
 
-    end_dt = datetime.now()
-    start_dt = end_dt - timedelta(days=args.days)
-    start_str = start_dt.strftime("%Y-%m-%d")
+    # 👇 여기 날짜 계산 부분 교체
+    end_dt = datetime.strptime(args.end_date, "%Y-%m-%d") if args.end_date else datetime.now()
+    start_str = args.start_date if args.start_date else (end_dt - timedelta(days=args.days)).strftime("%Y-%m-%d")
     end_str = end_dt.strftime("%Y-%m-%d")
 
     lake = DataLakeManager()
