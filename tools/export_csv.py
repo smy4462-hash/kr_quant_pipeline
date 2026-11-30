@@ -7,6 +7,9 @@ import duckdb
 import pandas as pd
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
 LAKE_DIR = ROOT_DIR / "data_lake"
 EXPORT_DIR = ROOT_DIR / "exports"
 
@@ -30,6 +33,28 @@ def _normalize_date(raw: str) -> str | None:
 
 def _safe_filename(text: str) -> str:
     return re.sub(r'[\\/:*?"<>|]+', "_", text).strip()
+
+
+def get_latest_dates(con: duckdb.DuckDBPyConnection) -> str:
+    """현재 로컬 data_lake의 주가 및 KRX 일별매매정보 최신 날짜 조회"""
+    parts = []
+    if _has_parquet("ohlcv"):
+        ohlcv_glob = (LAKE_DIR / "ohlcv" / "market=*" / "year=*" / "data.parquet").as_posix()
+        row = con.execute(
+            f"SELECT MAX(date) FROM read_parquet('{ohlcv_glob}', hive_partitioning=true, union_by_name=true)"
+        ).fetchone()
+        if row and row[0]:
+            parts.append(f"주가 {row[0]}")
+
+    if _has_parquet("krx_daily"):
+        krx_glob = (LAKE_DIR / "krx_daily" / "market=*" / "year=*" / "data.parquet").as_posix()
+        row = con.execute(
+            f"SELECT MAX(date) FROM read_parquet('{krx_glob}', hive_partitioning=true, union_by_name=true)"
+        ).fetchone()
+        if row and row[0]:
+            parts.append(f"KRX일별 {row[0]}")
+
+    return " | ".join(parts) if parts else "데이터 없음"
 
 
 def load_master_catalog(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
@@ -62,13 +87,30 @@ def load_master_catalog(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         frames.append(k)
 
     if not frames:
-        raise FileNotFoundError("data_lake/에 조회할 종목 데이터가 없습니다.")
+        return pd.DataFrame(columns=["ticker", "name", "market"])
 
     cat = pd.concat(frames, ignore_index=True)
     cat["ticker"] = cat["ticker"].astype(str).str.strip()
     cat["name"] = cat["name"].astype(str).str.strip()
     cat = cat.drop_duplicates(subset=["ticker"], keep="first").reset_index(drop=True)
     return cat
+
+
+def sync_from_huggingface(con: duckdb.DuckDBPyConnection) -> tuple[duckdb.DuckDBPyConnection, pd.DataFrame]:
+    """Hugging Face Datasets에서 최신 data_lake 내려받기 후 DuckDB 및 종목 목록 새로고침"""
+    print("\n[원격 동기화] Hugging Face에서 최신 데이터를 내려받는 중...")
+    con.close()
+    try:
+        from db.hf_sync import pull_lake
+        pull_lake()
+    except Exception as e:
+        print(f"[동기화 실패] {e}")
+        print("  -> .env 파일의 HF_TOKEN / HF_REPO_ID 설정과 인터넷 연결을 확인해 주세요.")
+
+    new_con = duckdb.connect()
+    new_catalog = load_master_catalog(new_con)
+    print(f"[갱신 완료] 검색 가능 종목: {len(new_catalog):,}개 | 최신 기준일: {get_latest_dates(new_con)}\n")
+    return new_con, new_catalog
 
 
 def resolve_tickers(raw_input: str, catalog: pd.DataFrame) -> list[dict]:
@@ -205,7 +247,7 @@ def query_export_data(
         ORDER BY ticker, date
         """
     else:
-        raise FileNotFoundError("data_lake/ohlcv/ 폴더에 주가 데이터가 없습니다.")
+        raise FileNotFoundError("data_lake/ohlcv/ 폴더에 주가 데이터가 없습니다. '0'을 입력해 원격 동기화를 먼저 진행하세요.")
 
     df = con.execute(sql).df()
     if df.empty:
@@ -245,24 +287,42 @@ def query_export_data(
 
 
 def run_interactive():
-    print("=" * 64)
+    print("=" * 68)
     print("  [KR Quant Data Lake] 종목별 기간 데이터 CSV 추출기")
-    print("=" * 64)
+    print("=" * 68)
 
     con = duckdb.connect()
-    print("데이터 레이크 종목 목록 불러오는 중...", end=" ", flush=True)
+    print("데이터 레이크 불러오는 중...", end=" ", flush=True)
     catalog = load_master_catalog(con)
-    print(f"완료 (총 {len(catalog):,}종목 검색 가능)\n")
+    latest_info = get_latest_dates(con)
+    print(f"완료 (총 {len(catalog):,}종목 검색 가능)")
+    print(f"현재 로컬 최신일: {latest_info}\n")
+
+    if catalog.empty:
+        ans = input("[안내] 로컬 data_lake가 비어 있습니다. Hugging Face에서 지금 내려받을까요? (y/n) ▶ ").strip().lower()
+        if ans == "y":
+            con, catalog = sync_from_huggingface(con)
 
     EXPORT_DIR.mkdir(exist_ok=True)
 
     while True:
-        print("-" * 64)
-        raw_stocks = input("1. 추출할 종목명 또는 코드 입력 (쉼표 구분 / 종료는 q)\n   예: 삼성전자, SK하이닉스, AAPL\n▶ ").strip()
+        print("-" * 68)
+        raw_stocks = input(
+            "1. 추출할 종목명 또는 코드 입력 (쉼표 구분 | 0: 최신 데이터 동기화 | q: 종료)\n"
+            "   예: 삼성전자, SK하이닉스, AAPL\n▶ "
+        ).strip()
+
         if raw_stocks.lower() in ("q", "quit", "exit"):
             print("추출기를 종료합니다.")
             break
         if not raw_stocks:
+            continue
+        if raw_stocks.lower() in ("0", "sync"):
+            con, catalog = sync_from_huggingface(con)
+            continue
+
+        if catalog.empty:
+            print("[안내] 검색할 데이터가 없습니다. '0'을 입력해 원격 동기화를 먼저 진행해 주세요.\n")
             continue
 
         selected = resolve_tickers(raw_stocks, catalog)
@@ -291,7 +351,12 @@ def run_interactive():
             split_mode = input("4. 저장 방식 (1: 통합 CSV 1개 [기본] / 2: 종목별 개별 CSV)\n▶ ").strip() or "1"
 
         print("\nDuckDB 조회 및 CSV 생성 중...")
-        df = query_export_data(con, selected, start_date, end_date)
+        try:
+            df = query_export_data(con, selected, start_date, end_date)
+        except Exception as e:
+            print(f"[오류] 데이터 조회 실패: {e}\n")
+            continue
+
         if df.empty:
             print("[안내] 해당 조건에 일치하는 데이터가 없습니다.\n")
             continue
