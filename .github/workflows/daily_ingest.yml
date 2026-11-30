@@ -35,7 +35,7 @@ jobs:
           HF_REPO_ID: ${{ secrets.HF_REPO_ID }}
         run: python db/hf_sync.py --pull
 
-      - name: 5. 심리지표 및 국내·미국 주가·국내 전 종목 공시 증분 수집
+      - name: 5. 심리지표 및 국내·미국 주가·국내 전 종목 공시·KRX 일별 증분 수집
         env:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
@@ -46,12 +46,14 @@ jobs:
           python db/hf_sync.py --sync-sentiment
           python collectors/v2_market_collector.py --market ALL --days 5
           python collectors/v2_dart_collector.py --days 5
+          python collectors/v2_krx_daily_collector.py --market ALL --days 5
 
       - name: 6. 갱신된 data_lake를 Hugging Face로 업로드
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO_ID: ${{ secrets.HF_REPO_ID }}
-        run: python db/hf_sync.py --push --message "chore(daily): sync v2 data_lake"
+        run: |
+          python db/hf_sync.py --push --message "chore(daily): sync v2 data_lake"
 
       - name: 7. v2 전 종목 일간 텔레그램 경보 발송 (상위 5건 요약 + 전체 CSV 첨부)
         env:
