@@ -40,7 +40,7 @@ jobs:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
         run: |
-          python main.py --mode krx --days 10
+          python main.py --mode stock --days 10
           python collectors/sentiment_collector.py --days 2000
           python collectors/krx_deriv_collector.py
           python db/hf_sync.py --sync-sentiment
