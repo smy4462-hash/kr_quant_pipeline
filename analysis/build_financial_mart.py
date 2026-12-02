@@ -199,7 +199,7 @@ def build_mart():
         *[f"{c}_ttm" for c in IS_COLS],
         "roe_ttm", "roa_ttm", "op_margin_ttm", "debt_ratio",
     ]
-    mart = mart[final_cols].sort_values(["ticker", "bsns_year", "reprt_code"]).reset_index(drop=True)
+    mart = mart.sort_values(["ticker", "bsns_year", "q_ord"])[final_cols].reset_index(drop=True)
 
     print(f"[3/4] Q4 역산 · TTM · 퀄리티 지표 산출 완료")
 
