@@ -30,11 +30,45 @@ def _timeout_request(self, *args, **kwargs):
 requests.Session.request = _timeout_request
 
 
-def _get_kr_universe(market: str) -> pd.DataFrame:
-    """KR_KOSPI 또는 KR_KOSDAQ 전 종목 리스트 조회"""
+def _get_kr_universe(market: str, lake: DataLakeManager) -> pd.DataFrame:
+    """KR_KOSPI 또는 KR_KOSDAQ 전 종목 리스트 조회 (KRX 웹 차단 우회: krx_daily -> universe 캐시 -> FDR 순)"""
+    uni_path = lake.lake_dir / "universe" / f"market={market}" / "data.parquet"
+    existing_uni = pd.read_parquet(uni_path) if uni_path.exists() else pd.DataFrame()
+
+    # 1순위: 공식 KRX Open API로 적재된 krx_daily의 최신 거래일 종목 목록 (IP 차단 위험 0%)
+    krx_dir = lake.lake_dir / "krx_daily" / f"market={market}"
+    if krx_dir.exists() and any(krx_dir.rglob("*.parquet")):
+        krx_glob = (krx_dir / "year=*" / "data.parquet").as_posix()
+        latest_df = lake.con.execute(
+            f"""
+            WITH max_dt AS (
+                SELECT MAX(date) AS dt
+                FROM read_parquet('{krx_glob}', hive_partitioning=true, union_by_name=true)
+            )
+            SELECT DISTINCT ticker, name
+            FROM read_parquet('{krx_glob}', hive_partitioning=true, union_by_name=true)
+            WHERE date = (SELECT dt FROM max_dt)
+            """
+        ).df()
+        if not latest_df.empty:
+            latest_df["ticker"] = latest_df["ticker"].astype(str).str.zfill(6)
+            latest_df["market"] = market
+            if not existing_uni.empty and "sector" in existing_uni.columns:
+                sec_map = dict(zip(existing_uni["ticker"].astype(str).str.zfill(6), existing_uni["sector"]))
+                latest_df["sector"] = latest_df["ticker"].map(sec_map).fillna("")
+            else:
+                latest_df["sector"] = ""
+            print(f"[{market}] 종목 목록 로드: krx_daily 최신 거래일 기준 ({len(latest_df):,}종목)")
+            return latest_df[["ticker", "name", "market", "sector"]].drop_duplicates(subset=["ticker"]).reset_index(drop=True)
+
+    # 2순위: 기존 저장된 로컬 universe 캐시
+    if not existing_uni.empty:
+        print(f"[{market}] 종목 목록 로드: 로컬 universe 캐시 ({len(existing_uni):,}종목)")
+        return existing_uni.drop_duplicates(subset=["ticker"]).reset_index(drop=True)
+
+    # 3순위: 최초 빈 레이크일 때만 FDR StockListing 호출
     fdr_key = "KOSPI" if market == "KR_KOSPI" else "KOSDAQ"
     listing = fdr.StockListing(fdr_key)
-
     code_col = "Code" if "Code" in listing.columns else "Symbol"
     name_col = "Name" if "Name" in listing.columns else code_col
 
@@ -45,7 +79,6 @@ def _get_kr_universe(market: str) -> pd.DataFrame:
         "sector": listing["Sector"].astype(str) if "Sector" in listing.columns else "",
     })
     return uni.drop_duplicates(subset=["ticker"]).reset_index(drop=True)
-
 
 def _fetch_single_kr(ticker: str, start_str: str, end_str: str) -> pd.DataFrame | None:
     """단일 종목 조회 (타임아웃 및 일시 오류 시 1회 재시도)"""
@@ -86,7 +119,7 @@ def collect_kr_market(
     resume: bool = False,
 ):
     """국내 시장(KOSPI / KOSDAQ) 안정화 병렬 수집 (100종목 단위 중간 저장 및 이어받기 지원)"""
-    uni = _get_kr_universe(market)
+    uni = _get_kr_universe(market, lake)
     lake.write_table(uni, "universe", f"market={market}/data.parquet")
 
     tickers = uni["ticker"].tolist()
