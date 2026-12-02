@@ -34,6 +34,14 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO_ID: ${{ secrets.HF_REPO_ID }}
         run: python db/hf_sync.py --pull
+      
+      - name: 4-2. 당해 연도 재무제표 증분 수집 및 Mart 갱신
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: |
+          CUR_YEAR=$(date +%Y)
+          python collectors/v2_financial_collector.py --start-year $CUR_YEAR --end-year $CUR_YEAR
+          python analysis/build_financial_mart.py
 
       - name: 5. 최근 10일 누락 보정 수집 (주가 · 국내 공시 · 심리지표 · KRX 일별)
         env:
