@@ -65,9 +65,13 @@ jobs:
         run: |
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          mkdir -p /tmp/bot_out
+          cp -f kr_quant.db /tmp/bot_out/kr_quant.db 2>/dev/null || true
+          git fetch origin main
+          git reset --hard origin/main
+          cp -f /tmp/bot_out/kr_quant.db ./kr_quant.db 2>/dev/null || true
           git add kr_quant.db
           if ! git diff --staged --quiet; then
             git commit -m "chore(data): daily v2 sentiment & krx base update"
-            git pull --rebase --autostash -X theirs origin main
-            git push
+            git push origin HEAD:main
           fi
